@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+bin/
+dist/
+coverage/
+*.out
+*.test
+.DS_Store
+.idea/
+.vscode/
+node_modules/
+.next/
