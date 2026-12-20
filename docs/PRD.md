@@ -48,11 +48,11 @@ The initial release is successful when:
 1. A user can configure at least two upstream routes.
 2. API-key authentication rejects missing, invalid, revoked, and expired keys.
 3. Rate limits are enforced across two gateway instances using Redis.
-4. Redis failure behavior is explicit and configurable (fail-open or fail-closed per policy; secure default documented).
+4. Redis failure behavior is explicit and configurable (`on_redis_error`: `fail_closed` returning `503` is the default for protected routes; `fail_open` is opt-in per route).
 5. Timeouts and circuit breaker behavior are covered by deterministic tests.
 6. Every proxied request has a request ID and structured access log.
 7. Prometheus metrics expose request count, duration, upstream outcome, and policy rejections.
-8. CI runs formatting, vet, unit tests, race tests, and build.
+8. CI runs formatting, vet, unit tests, race tests, build, and `govulncheck`.
 9. A benchmark report records environment, workload, baseline, and results.
 10. Documentation lets a new developer run the project without private setup knowledge.
 
@@ -67,18 +67,17 @@ The initial release is successful when:
 - Redis-backed rate limiter.
 - Request ID and structured logs.
 - Prometheus metrics.
-- Upstream timeout and safe retry rules.
+- Upstream timeout, safe retry rules, and per-upstream circuit breaker.
 - Health and readiness endpoints.
 - Docker Compose and CI.
 - Unit and integration tests.
 
 ### P1 — after core MVP
-- Circuit breaker per upstream.
 - Admin dashboard.
 - OpenTelemetry traces.
 - Per-route policy editor and audit log.
 - CLI for key / route administration.
-- Config reload without restart.
+- Push-based or file-watched config reload (beyond MVP periodic snapshot polling).
 
 ### P2 — only after user validation
 - Anomaly detection and alert rules.
@@ -100,17 +99,17 @@ The initial release is successful when:
 ### FR-02 Authentication
 - API keys are generated using cryptographically secure randomness.
 - Display the raw key only once at creation.
-- Store only a one-way hash (e.g. HMAC-SHA-256 with a server-side pepper, or a suitable slow hash; document threat model).
+- Store only a keyed digest using HMAC-SHA-256 with a versioned server-side pepper (`pepper_id`). Because keys contain at least 256 bits of CSPRNG entropy, a fast keyed digest prevents brute-force reversal without adding password-KDF latency to the hot path.
 - Compare hashes in constant time where applicable.
-- Support expiry, revocation, scopes, and last-used metadata.
+- Support expiry, revocation, scopes, and last-used metadata. Routes may declare `required_scopes`, returning `403 Forbidden` when an authenticated credential lacks a required scope.
 - JWT validation must pin accepted algorithms and validate issuer, audience, expiry, and not-before claims. Never accept `none`.
 
 ### FR-03 Rate limiting
 - Start with a token-bucket algorithm.
 - Use Redis atomic operations (Lua script or equivalent transaction) so concurrent gateway instances cannot race.
-- Key by credential ID + route ID; optionally support IP as a secondary dimension.
-- Return `429` and `Retry-After` where a reliable value can be calculated.
-- Define Redis outage behavior and expose a metric for limiter errors.
+- Key authenticated traffic by credential ID + route ID; anonymous routes (`auth.mode: "none"`) key by trusted-proxy client IP or route-wide bucket as configured.
+- Return `429` with required `Retry-After` header where a reliable value can be calculated, and include `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` when available.
+- Default to `fail_closed` (`503`) on Redis outage for protected routes; allow opt-in `fail_open` per route and expose a metric for limiter errors.
 
 ### FR-04 Resilience
 - Enforce total request deadline and upstream response-header timeout.
@@ -171,10 +170,11 @@ Responses should use a consistent JSON error envelope with a request ID, without
 - [ ] API key create/list/revoke flow works; raw key is not persisted.
 - [ ] JWT validation rejects invalid algorithm, issuer, audience, expiry, and signature.
 - [ ] Redis-backed rate limiting works across two gateway processes.
-- [ ] `429` responses include documented headers.
+- [ ] `429` responses include `Retry-After` and documented `RateLimit-*` headers; Redis outage follows configured `on_redis_error` policy (`fail_closed` default).
 - [ ] Upstream timeout produces `504`.
 - [ ] Retry behavior is tested for safe and unsafe methods.
+- [ ] Circuit breaker transitions (`closed` → `open` → `half_open` → `closed`) are tested and open circuit returns `503`.
 - [ ] Logs contain request ID but no secrets.
 - [ ] Metrics avoid high-cardinality labels.
 - [ ] Graceful shutdown drains in-flight requests within a configured deadline.
-- [ ] CI passes and a reproducible benchmark report is published.
+- [ ] CI (including `govulncheck`) passes and a reproducible benchmark report is published.

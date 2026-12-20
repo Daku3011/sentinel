@@ -54,21 +54,28 @@ sentinel/
 ├── deploy/
 │   └── docker/
 ├── docs/
+│   ├── API.md
+│   ├── CONTRIBUTING.md
+│   ├── ISSUES.md
+│   ├── PRD.md
+│   ├── ROADMAP.md
+│   └── TECH.md
 ├── examples/
 ├── scripts/
 ├── tests/
 │   ├── integration/
 │   └── load/
 ├── web/                       # Dashboard, added after gateway API stabilizes
-├── .github/workflows/
+├── .github/
+│   ├── PULL_REQUEST_TEMPLATE.md
+│   └── workflows/
+│       └── ci.yml
+├── .env.example
+├── .gitignore
+├── LICENSE
 ├── Makefile
 ├── go.mod
-├── README.md
-├── PRD.md
-├── TECH.md
-├── ROADMAP.md
-├── API.md
-└── CONTRIBUTING.md
+└── README.md
 ```
 
 ## Quick-start target
@@ -86,7 +93,10 @@ Expected local endpoints:
 - Gateway: `http://localhost:8080`
 - Control API: `http://localhost:8081`
 - Prometheus metrics: `http://localhost:9090/metrics` (final port/path may be configured)
-- Example upstream: `http://localhost:9000`
+- Example upstream A (catalog): `http://localhost:9001`
+- Example upstream B: `http://localhost:9002`
+
+Health checks (`/healthz`, `/readyz`) listen on the private control/admin listener (`:8081`) by default; they can optionally be exposed on the gateway listener (`:8080`) behind network restrictions for load-balancer probes.
 
 Do not expose the control API or metrics endpoint publicly without authentication and network restrictions.
 
@@ -99,4 +109,4 @@ Do not expose the control API or metrics endpoint publicly without authenticatio
 - Measure before optimizing; publish benchmark methodology and hardware.
 - Never claim performance or security guarantees without reproducible tests.
 
-See [PRD.md](PRD.md), [TECH.md](TECH.md), [ROADMAP.md](ROADMAP.md), and [API.md](API.md).
+See [PRD.md](docs/PRD.md), [TECH.md](docs/TECH.md), [ROADMAP.md](docs/ROADMAP.md), and [API.md](docs/API.md).

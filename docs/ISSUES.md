@@ -3,11 +3,11 @@
 Use one issue per independently testable change. Add labels such as `type:feature`, `type:bug`, `area:gateway`, `area:auth`, `area:ratelimit`, `area:observability`, `priority:P0`.
 
 ## Milestone 0 — Foundation
-- [ ] Initialize module and directory layout.
-- [ ] Add Makefile and `.gitignore`.
-- [ ] Add CI workflow.
+- [ ] Initialize module (`go.mod`) and directory layout.
+- [x] Add root `Makefile` and merged `.gitignore`.
+- [x] Add CI workflow (`.github/workflows/ci.yml`, activates once `go.mod` exists).
 - [ ] Add config schema and validation.
-- [ ] Add local Docker Compose for Redis, PostgreSQL, and example upstreams.
+- [ ] Add local Docker Compose for Redis, PostgreSQL, and two example upstreams (`:9001`, `:9002`).
 
 ## Milestone 1 — Proxy
 - [ ] Build public HTTP listener.
@@ -20,21 +20,21 @@ Use one issue per independently testable change. Add labels such as `type:featur
 - [ ] Add integration tests.
 
 ## Milestone 2 — Authentication
-- [ ] Generate API keys securely.
-- [ ] Hash API keys with server-side pepper.
-- [ ] Add PostgreSQL schema and migrations.
-- [ ] Add key create/list/revoke endpoints.
-- [ ] Add route authentication policy.
-- [ ] Add JWT validation.
-- [ ] Add scope enforcement.
+- [ ] Generate API keys securely (`sn_<env>_<prefix>.<secret>`).
+- [ ] Hash API keys with versioned server-side pepper (`pepper_id`, HMAC-SHA-256).
+- [ ] Add PostgreSQL schema and migrations (`routes` with `version`, `api_keys` with unique `prefix` and `pepper_id`, `audit_events`).
+- [ ] Add key create/list/revoke endpoints and `GET /admin/v1/audit-events`.
+- [ ] Add route authentication policy and `required_scopes`.
+- [ ] Add JWT validation (`issuer`, `audience`, pinned `algorithms`, `clock_skew_seconds`).
+- [ ] Add scope enforcement (`403 Forbidden`).
 - [ ] Add auth metrics and tests.
 
 ## Milestone 3 — Rate limiting
 - [ ] Implement token bucket as pure Go component.
 - [ ] Implement Redis Lua atomic operation.
-- [ ] Add per-route policy.
-- [ ] Add 429 and rate-limit headers.
-- [ ] Add Redis outage policy.
+- [ ] Add per-route policy (including anonymous route keying).
+- [ ] Add `429`, `Retry-After`, and `RateLimit-*` headers.
+- [ ] Add Redis outage policy (`on_redis_error`: `fail_closed` default).
 - [ ] Add multi-instance integration test.
 
 ## Milestone 4 — Resilience

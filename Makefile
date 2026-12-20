@@ -1,4 +1,4 @@
-.PHONY: fmt vet test race build check
+.PHONY: fmt vet test race build vuln check
 
 fmt:
 	gofmt -w .
@@ -14,5 +14,8 @@ race:
 
 build:
 	go build ./...
+
+vuln:
+	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
 check: fmt vet test race build

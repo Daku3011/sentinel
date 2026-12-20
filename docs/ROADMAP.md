@@ -4,13 +4,14 @@ This is a suggested 12-week plan at roughly 8–12 focused hours per week. Adjus
 
 ## Before coding: 1–2 days
 
-- [ ] Create GitHub repository and enable branch protection.
+- [x] Create GitHub repository (active default branch: `main`; enable branch protection in GitHub settings).
 - [ ] Install Go stable, Git, Docker Engine + Compose, Make, and an editor.
 - [ ] Read Go tour sections on packages, interfaces, errors, concurrency, and testing.
-- [ ] Create `README.md`, `PRD.md`, `TECH.md`, and this roadmap.
+- [x] Create `README.md`, `docs/PRD.md`, `docs/TECH.md`, `docs/API.md`, and `docs/ROADMAP.md`.
 - [ ] Create a GitHub Project board: Backlog, Ready, In Progress, Review, Done.
-- [ ] Add issue templates and CI skeleton.
-- [ ] Choose a license (MIT or Apache-2.0) after considering intended use.
+- [x] Add PR template (`.github/PULL_REQUEST_TEMPLATE.md`) and CI skeleton (`.github/workflows/ci.yml`; will pass once `go.mod` lands).
+- [ ] Add GitHub issue templates (optional).
+- [x] Choose a license (`LICENSE` — MIT).
 
 ## Phase 1 — HTTP proxy foundation (Weeks 1–2)
 

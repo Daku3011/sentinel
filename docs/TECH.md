@@ -81,40 +81,52 @@ In production, place admin and metrics listeners on a private network or localho
 ## 5. Repository/package design
 
 ```text
-cmd/sentinel/main.go
-internal/config/
-  config.go
-  validate.go
-internal/gateway/
-  server.go
-  router.go
-  proxy.go
-internal/auth/
-  authenticator.go
-  apikey.go
-  jwt.go
-internal/ratelimit/
-  limiter.go
-  token_bucket.go
-  redis_store.go
-internal/resilience/
-  timeout.go
-  retry.go
-  circuit_breaker.go
-internal/controlplane/
-  handlers.go
-  service.go
-internal/storage/
-  postgres.go
-  repositories.go
-internal/telemetry/
-  metrics.go
-  logging.go
-  tracing.go
+cmd/
+  sentinel/main.go
+  sentinelctl/main.go          # Optional CLI, later milestone
+internal/
+  config/
+    config.go
+    validate.go
+  gateway/
+    server.go
+    router.go
+    proxy.go
+  middleware/
+    request_id.go
+    logging.go
+  auth/
+    authenticator.go
+    apikey.go
+    jwt.go
+  ratelimit/
+    limiter.go
+    token_bucket.go
+    redis_store.go
+  resilience/
+    timeout.go
+    retry.go
+    circuit_breaker.go
+  controlplane/
+    handlers.go
+    service.go
+  storage/
+    postgres.go
+    repositories.go
+  telemetry/
+    metrics.go
+    logging.go
+    tracing.go
+  testutil/
 migrations/
 configs/
-tests/integration/
-tests/load/
+deploy/docker/
+examples/
+scripts/
+tests/
+  integration/
+  load/
+web/                           # Dashboard, added after gateway API stabilizes
 ```
 
 Avoid a package per tiny helper. Keep business rules testable without HTTP handlers or database access.
@@ -156,42 +168,61 @@ redis:
   timeout: 500ms
 
 routes:
-  - id: "catalog"
+  - name: "catalog"
     host: ""
     path_prefix: "/api/catalog"
-    upstream: "http://catalog:9001"
+    upstream_url: "http://catalog:9001"
+    enabled: true
     strip_prefix: true
     auth:
-      mode: "api_key"
+      mode: "api_key"          # "none" | "api_key" | "jwt"
+      required_scopes: ["catalog:read"]
+      # jwt:                   # Required when mode == "jwt"
+      #   issuer: "https://auth.example.com"
+      #   audience: "sentinel-api"
+      #   algorithms: ["RS256"]
+      #   clock_skew_seconds: 30
+      #   jwks_url: ""         # Static public key set in MVP; JWKS rotation later
     rate_limit:
       enabled: true
       capacity: 100
       refill_per_second: 10
-    timeout: 3s
+      on_redis_error: "fail_closed" # "fail_closed" (default, 503) | "fail_open"
+    timeout_ms: 3000
     retries:
       max_attempts: 2
       methods: ["GET", "HEAD"]
+    circuit_breaker:
+      enabled: true
+      failure_threshold: 5
+      reset_timeout_ms: 30000
+      half_open_probes: 1
 ```
 
-The example is illustrative. Validate every field, reject unknown or unsafe upstream schemes, and prevent arbitrary upstream selection from client input.
+Field names align with the Control API JSON schema and PostgreSQL `routes.config_json` payload. Validate every field, reject unknown or unsafe upstream schemes, and prevent arbitrary upstream selection from client input.
+
+### Config snapshot synchronization (MVP)
+Within each gateway process, the active routing table is stored behind an atomic pointer (`atomic.Pointer[Snapshot]`) so validated updates swap cleanly without blocking in-flight requests. Across multiple gateway instances, MVP uses a bounded periodic PostgreSQL poll (comparing a config version or max `updated_at` timestamp, e.g., every 5–10s) to pull new validated snapshots. Push-based invalidation (e.g., `LISTEN/NOTIFY` or event stream) is deferred until P1.
 
 ## 8. Authentication design
 
 ### API keys
 - Generate at least 32 random bytes using `crypto/rand`.
-- Encode for convenient copy/paste (base64url or hex).
-- Store a key prefix for lookup and a keyed digest for verification.
-- Keep the pepper in an environment secret or secret manager, not in the database.
+- Format as `sn_<env>_<prefix>.<secret>` (e.g., `sn_live_ab12cd34.<base64url>`).
+- Enforce uniqueness on `prefix` in PostgreSQL; retry generation on collision.
+- Compute the verification digest using **HMAC-SHA-256** keyed by a versioned server-side pepper (`pepper_id`). Because the raw secret carries ≥256 bits of CSPRNG entropy, a fast keyed digest resists offline brute-force reversal without adding slow-KDF latency to the proxy hot path.
+- Keep peppers in environment secrets or a secret manager (never in PostgreSQL). Retaining `pepper_id` per key allows zero-downtime pepper rotation (verify with the key's `pepper_id`, issue new keys with the active pepper, and revoke/re-issue old keys over time).
 - Return the raw key only at creation.
-- Store metadata: ID, prefix, digest, owner, scopes, expiry, revoked timestamp, created timestamp, last-used timestamp.
+- Store metadata: ID, unique prefix, digest, `pepper_id`, owner, scopes, expiry, revoked timestamp, created timestamp, last-used timestamp.
+- **Revocation propagation:** Do not cache API-key auth decisions indefinitely. MVP queries PostgreSQL or uses a short-lived in-memory cache (e.g., max 5–10s TTL) with immediate local eviction on `POST /admin/v1/keys/{id}/revoke`. Document the maximum cross-instance revocation delay (cache TTL).
 - Rate-limit key creation and protect admin endpoints.
 
 ### JWT
 - Use a maintained Go JWT library.
-- Pin accepted signing algorithms in server configuration.
+- Pin accepted signing algorithms in route `auth.jwt.algorithms` configuration (never allow `none`).
+- Configure `issuer`, `audience`, `clock_skew_seconds`, and static verification keys (`keys` / PEM files) in MVP; JWKS URL fetching and rotation are planned for a later phase.
 - Validate signature, `iss`, `aud`, `exp`, and `nbf`.
-- Define clock-skew tolerance.
-- Support key rotation through configured JWKS or explicit key sets in a later phase.
+- Enforce `auth.required_scopes` against validated scope claims (or API-key scopes), returning `403 Forbidden` when insufficient.
 - Never trust claims before signature validation.
 
 ## 9. Rate-limiting design
@@ -211,13 +242,18 @@ Allow a request if tokens are at least 1, then subtract 1.
 Use a Redis Lua script to read/update state atomically. Use Redis server time where practical to reduce clock skew between gateway instances. Set TTL so inactive buckets expire.
 
 Key format should use internal IDs, for example:
-`sentinel:rl:v1:<route_id>:<credential_id>`
+- Authenticated traffic: `sentinel:rl:v1:<route_id>:<credential_id>`
+- Anonymous routes (`auth.mode: "none"`): `sentinel:rl:v1:<route_id>:ip:<client_ip>` (using the configured trusted-proxy extraction rules) or a single route-wide bucket `sentinel:rl:v1:<route_id>:global`.
 
-Do not use raw API keys as Redis keys. Decide how anonymous traffic is identified; IP-based limits should account for trusted proxy configuration.
+Do not use raw API keys as Redis keys.
 
-Failure mode:
-- Default recommendation for authenticated protected routes: fail closed when Redis is unavailable, returning `503` rather than silently removing the limit.
-- Allow an explicit per-route fail-open option only when the operator accepts the risk.
+Response headers:
+- `Retry-After` (required on `429` when a refill wait time can be calculated).
+- `RateLimit-Limit`, `RateLimit-Remaining`, `RateLimit-Reset` (returned on allowed and `429` responses when Redis provides bucket metadata).
+
+Failure mode (`on_redis_error`):
+- Default for authenticated protected routes: `fail_closed` when Redis is unavailable, returning `503 Service Unavailable` (`code: "rate_limit_unavailable"`) rather than silently removing the limit.
+- Allow an explicit per-route `fail_open` option only when the operator accepts the risk.
 - Export `sentinel_ratelimit_backend_errors_total`.
 
 ## 10. Resilience design
@@ -248,24 +284,26 @@ Initial PostgreSQL tables:
 
 ### `routes`
 - `id` UUID primary key
-- `name` text unique
+- `name` text unique not null
 - `host` text nullable
-- `path_prefix` text
-- `upstream_url` text
-- `enabled` boolean
-- `config_json` JSONB
+- `path_prefix` text not null
+- `upstream_url` text not null
+- `enabled` boolean not null
+- `version` bigint not null (incremented on every update for snapshot polling)
+- `config_json` JSONB not null — contains `strip_prefix`, `auth` (`mode`, `required_scopes`, `jwt`), `rate_limit` (`enabled`, `capacity`, `refill_per_second`, `on_redis_error`), `timeout_ms`, `retries` (`max_attempts`, `methods`), and `circuit_breaker` (`enabled`, `failure_threshold`, `reset_timeout_ms`, `half_open_probes`)
 - `created_at`, `updated_at`
 
 ### `api_keys`
 - `id` UUID primary key
-- `prefix` text indexed
-- `secret_digest` bytea
-- `owner_label` text
-- `scopes` text[]
+- `prefix` text unique not null
+- `pepper_id` text not null
+- `secret_digest` bytea not null
+- `owner_label` text not null
+- `scopes` text[] not null
 - `expires_at` timestamptz nullable
 - `revoked_at` timestamptz nullable
 - `last_used_at` timestamptz nullable
-- `created_at`
+- `created_at` not null
 
 ### `audit_events`
 - `id` UUID primary key
@@ -278,8 +316,9 @@ Initial PostgreSQL tables:
 
 Do not persist full request bodies or credentials in audit events.
 
-## 12. Control API (proposed)
+## 12. Listeners and Control API (proposed)
 
+Admin API endpoints (private listener `:8081`, authenticated):
 - `GET /admin/v1/routes`
 - `POST /admin/v1/routes`
 - `GET /admin/v1/routes/{id}`
@@ -289,22 +328,23 @@ Do not persist full request bodies or credentials in audit events.
 - `GET /admin/v1/keys`
 - `POST /admin/v1/keys/{id}/revoke`
 - `GET /admin/v1/audit-events`
-- `GET /healthz`
-- `GET /readyz`
-- `GET /metrics` on private listener
+
+Operational endpoints:
+- `GET /healthz` and `GET /readyz`: served on the private admin listener (`:8081`) by default; optionally enabled on the public listener (`:8080`) behind network restrictions when required by a load balancer or container probe.
+- `GET /metrics`: served strictly on the private metrics listener (`:9090`).
 
 Admin API authentication is mandatory before remote access is supported. Initial development can bind to loopback and use a local admin token.
 
 ## 13. Observability
 
 Suggested metrics:
-- `sentinel_requests_total{route,method,status_class}`
+- `sentinel_requests_total{route,method,status_class}` (`status_class`: `1xx`, `2xx`, `3xx`, `4xx`, `5xx`)
 - `sentinel_request_duration_seconds{route,method}`
-- `sentinel_upstream_errors_total{route,reason}`
-- `sentinel_auth_failures_total{route,reason}`
+- `sentinel_upstream_errors_total{route,reason}` (`reason`: `timeout`, `connection_error`, `circuit_open`, `bad_gateway`, `other`)
+- `sentinel_auth_failures_total{route,reason}` (`reason`: `missing`, `invalid`, `expired`, `revoked`, `insufficient_scope`, `jwt_invalid`)
 - `sentinel_rate_limit_rejections_total{route}`
 - `sentinel_rate_limit_backend_errors_total`
-- `sentinel_circuit_breaker_state{upstream}`
+- `sentinel_circuit_breaker_state{upstream}` (`0` = closed, `1` = open, `2` = half_open)
 
 Use bounded labels. Never label metrics with raw path, request ID, API key, user ID, or arbitrary client input.
 
